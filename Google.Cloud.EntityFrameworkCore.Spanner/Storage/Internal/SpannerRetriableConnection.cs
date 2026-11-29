@@ -33,12 +33,21 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
     /// </summary>
     public class SpannerRetriableConnection : DbConnection
     {
+        private readonly bool _ownsConnection;
         private bool _disposed;
 
         // TODO: Consider whether this could be made internal
         public SpannerRetriableConnection(SpannerConnection connection)
+            : this(connection, ownsConnection: true)
+        {
+        }
+
+        // Used by master connections to wrap a caller-supplied SpannerConnection (preserving credentials
+        // and builder settings) without taking ownership of its disposal lifecycle.
+        internal SpannerRetriableConnection(SpannerConnection connection, bool ownsConnection)
         {
             SpannerConnection = connection;
+            _ownsConnection = ownsConnection;
         }
 
         protected override void Dispose(bool disposing)
@@ -47,7 +56,7 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
             {
                 return;
             }
-            if (disposing)
+            if (disposing && _ownsConnection)
             {
                 SpannerConnection.Dispose();
             }
