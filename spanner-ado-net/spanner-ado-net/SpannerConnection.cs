@@ -484,11 +484,33 @@ public class SpannerConnection : DbConnection
         {
             Open();
         }
+        AssertOpen();
+    }
+
+    private async Task EnsureOpenAsync(CancellationToken cancellationToken = default)
+    {
+        if (InternalState == ConnectionState.Closed)
+        {
+            await OpenAsync(cancellationToken).ConfigureAwait(false);
+        }
+        AssertOpen();
+    }
+
+    internal SpannerDialect GetDialect()
+    {
+        EnsureOpen();
+        return Pool!.GetDialect();
+    }
+
+    internal async Task<SpannerDialect> GetDialectAsync(CancellationToken cancellationToken = default)
+    {
+        await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
+        return await Pool!.GetDialectAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private void AssertOpen()
     {
-        if (InternalState != ConnectionState.Open || _libConnection == null)
+        if (InternalState != ConnectionState.Open || Pool == null || _libConnection == null)
         {
             throw new InvalidOperationException("Connection is not open");
         }
