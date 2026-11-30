@@ -18,6 +18,7 @@ using Google.Cloud.Spanner.Data;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Globalization;
 using System.Text;
 
@@ -82,11 +83,35 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Infrastructure.Internal
             return clone;
         }
 
+        /// <inheritdoc />
+        public override RelationalOptionsExtension WithConnectionString(string connectionString)
+        {
+            var clone = (SpannerOptionsExtension)base.WithConnectionString(connectionString);
+            clone.ConnectionStringBuilder = null;
+            return clone;
+        }
+
+        /// <inheritdoc />
+        public override RelationalOptionsExtension WithConnection(DbConnection connection)
+        {
+            var clone = (SpannerOptionsExtension)base.WithConnection(connection);
+            clone.ConnectionStringBuilder = null;
+            return clone;
+        }
+
+        /// <inheritdoc />
+        public override RelationalOptionsExtension WithConnection(DbConnection connection, bool owned)
+        {
+            var clone = (SpannerOptionsExtension)base.WithConnection(connection, owned);
+            clone.ConnectionStringBuilder = null;
+            return clone;
+        }
+
         internal SpannerOptionsExtension WithConnectionStringBuilder(SpannerConnectionStringBuilder builder)
         {
-            var clone = (SpannerOptionsExtension)Clone();
+            var clone = (SpannerOptionsExtension)base.WithConnectionString(builder?.ConnectionString);
             clone.ConnectionStringBuilder = builder;
-            return (SpannerOptionsExtension) clone.WithConnectionString(builder.ConnectionString);
+            return clone;
         }
 
         /// <summary>

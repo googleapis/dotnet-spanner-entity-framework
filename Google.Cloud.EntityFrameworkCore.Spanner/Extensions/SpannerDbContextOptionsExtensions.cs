@@ -95,7 +95,10 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions
             this DbContextOptionsBuilder optionsBuilder,
             SpannerConnection connection,
             Action<SpannerDbContextOptionsBuilder> spannerOptionsAction = null) =>
-            UseSpanner(optionsBuilder, new SpannerRetriableConnection(connection), spannerOptionsAction);
+            UseSpanner(
+                optionsBuilder,
+                new SpannerRetriableConnection(GaxPreconditions.CheckNotNull(connection, nameof(connection)), ownsConnection: false),
+                spannerOptionsAction);
 
         /// <summary>
         /// Configures a <see cref="DbContextOptionsBuilder"/> for use with Cloud Spanner.
@@ -114,7 +117,17 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions
             GaxPreconditions.CheckNotNull(optionsBuilder, nameof(optionsBuilder));
             GaxPreconditions.CheckNotNull(connection, nameof(connection));
 
-            SpannerModelValidationConnectionProvider.Instance.SetConnectionString(connection.ConnectionString, channelCredentials);
+            if (channelCredentials == null)
+            {
+                // An externally constructed SpannerConnection may carry ChannelCredentials, GoogleCredential,
+                // or other builder settings that are not exposed via ConnectionString. Invalidate model
+                // validation so it does not fall back to ambient ADC.
+                SpannerModelValidationConnectionProvider.Instance.Invalidate();
+            }
+            else
+            {
+                SpannerModelValidationConnectionProvider.Instance.SetConnectionString(connection.ConnectionString, channelCredentials);
+            }
             var extension = (SpannerOptionsExtension)GetOrCreateExtension(optionsBuilder).WithConnection(connection);
             ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(extension);
 
@@ -153,7 +166,7 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions
             Action<SpannerDbContextOptionsBuilder> spannerOptionsAction = null)
             where TContext : DbContext
             => (DbContextOptionsBuilder<TContext>)UseSpanner(
-                optionsBuilder, new SpannerRetriableConnection(connection), spannerOptionsAction);
+                (DbContextOptionsBuilder)optionsBuilder, connection, spannerOptionsAction);
         
         /// <summary>
         /// Configure the execution strategy for DDL operations for migrations on this database context.

@@ -36,16 +36,28 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
         // to be seen in EF logs and has logic to set up a connection to the "master" db -- which in the spanner
         // world is simply a connection string that does not include a database.
 
+        private readonly SpannerConnection _sharedSpannerConnection;
+        private bool _openedSharedConnection;
+        private bool _isResetting;
+
         /// <summary>
         /// This is internal functionality and not intended for public use.
         /// </summary>
         public SpannerRelationalConnection(RelationalConnectionDependencies dependencies)
+            : this(dependencies, sharedSpannerConnection: null)
+        {
+        }
+
+        private SpannerRelationalConnection(
+            RelationalConnectionDependencies dependencies,
+            SpannerConnection sharedSpannerConnection)
             : base(dependencies)
         {
             var relationalOptions = (SpannerOptionsExtension)RelationalOptionsExtension.Extract(dependencies.ContextOptions);
             DdlExecutionStrategy = relationalOptions.DdlExecutionStrategy;
             MutationUsage = relationalOptions.MutationUsage;
             ConnectionStringBuilder = relationalOptions.ConnectionStringBuilder;
+            _sharedSpannerConnection = sharedSpannerConnection;
         }
 
         private SpannerRetriableConnection Connection => DbConnection as SpannerRetriableConnection;
@@ -66,8 +78,91 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
         }
 
         /// <inheritdoc />
+        protected override void OpenDbConnection(bool errorsExpected)
+        {
+            base.OpenDbConnection(errorsExpected);
+            if (_sharedSpannerConnection != null)
+            {
+                _openedSharedConnection = true;
+            }
+        }
+
+        /// <inheritdoc />
+        protected override async Task OpenDbConnectionAsync(bool errorsExpected, CancellationToken cancellationToken)
+        {
+            await base.OpenDbConnectionAsync(errorsExpected, cancellationToken).ConfigureAwait(false);
+            if (_sharedSpannerConnection != null)
+            {
+                _openedSharedConnection = true;
+            }
+        }
+
+        /// <inheritdoc />
+        protected override void CloseDbConnection()
+        {
+            // ResetState/Dispose unconditionally closes owned RelationalConnection instances even when
+            // they wrap an externally-owned SpannerConnection. Skip closing unless this instance opened it.
+            if (_isResetting && _sharedSpannerConnection != null && !_openedSharedConnection)
+            {
+                return;
+            }
+            base.CloseDbConnection();
+            _openedSharedConnection = false;
+        }
+
+        /// <inheritdoc />
+        protected override async Task CloseDbConnectionAsync()
+        {
+            if (_isResetting && _sharedSpannerConnection != null && !_openedSharedConnection)
+            {
+                return;
+            }
+            await base.CloseDbConnectionAsync().ConfigureAwait(false);
+            _openedSharedConnection = false;
+        }
+
+        /// <inheritdoc />
+        protected override void ResetState(bool disposeDbConnection)
+        {
+            var previousIsResetting = _isResetting;
+            _isResetting = true;
+            try
+            {
+                base.ResetState(disposeDbConnection);
+            }
+            finally
+            {
+                _isResetting = previousIsResetting;
+            }
+        }
+
+        /// <inheritdoc />
+        protected override async ValueTask ResetStateAsync(bool disposeDbConnection)
+        {
+            var previousIsResetting = _isResetting;
+            _isResetting = true;
+            try
+            {
+                await base.ResetStateAsync(disposeDbConnection).ConfigureAwait(false);
+            }
+            finally
+            {
+                _isResetting = previousIsResetting;
+            }
+        }
+
+        /// <inheritdoc />
         protected override DbConnection CreateDbConnection()
         {
+            if (_sharedSpannerConnection != null)
+            {
+                // SpannerConnection does not publicly expose its credentials or builder settings, so a
+                // master connection created from an existing SpannerConnection cannot reconstruct an
+                // equivalent connection from ConnectionString alone. Wrap the caller's connection with
+                // ownsConnection: false so EF Core can dispose this wrapper without disposing the
+                // caller's SpannerConnection.
+                return new SpannerRetriableConnection(_sharedSpannerConnection, ownsConnection: false);
+            }
             var builder = ConnectionStringBuilder ?? new SpannerConnectionStringBuilder
             {
                 ConnectionString = ConnectionString,
@@ -278,20 +373,37 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
             // Spanner does not have anything like a master database, so we just return a new instance of a
             // RelationalConnection with the same options and dependencies. This ensures that all settings of the
             // underlying connection are carried over to the new RelationalConnection, such as credentials and host.
-            var extension = (SpannerOptionsExtension)(Dependencies.ContextOptions.FindExtension<SpannerOptionsExtension>() ?? new SpannerOptionsExtension())
+            var existingOptions = Dependencies.ContextOptions.FindExtension<SpannerOptionsExtension>();
+            var sharedSpannerConnection = _sharedSpannerConnection
+                ?? (existingOptions?.Connection as SpannerRetriableConnection)?.SpannerConnection
+                ?? existingOptions?.Connection as SpannerConnection;
+            var extension = (SpannerOptionsExtension)(existingOptions ?? new SpannerOptionsExtension())
+                // Clear Connection so EF Core creates and disposes its own SpannerRetriableConnection
+                // wrapper via CreateDbConnection(), rather than skipping disposal of the wrapper.
                 .WithConnection(null);
             extension = extension.WithDdlExecutionStrategy(DdlExecutionStrategy);
 
-            extension = ConnectionStringBuilder != null
-                ? extension.WithConnectionStringBuilder(ConnectionStringBuilder)
-                : (SpannerOptionsExtension)extension.WithConnectionString(ConnectionString);
+            if (sharedSpannerConnection != null)
+            {
+                // Preserve the connection string on the options without copying any leftover
+                // ConnectionStringBuilder; CreateDbConnection() will reuse sharedSpannerConnection.
+                // Map empty/whitespace (e.g. from new SpannerConnection()) to null because EF Core rejects them.
+                extension = (SpannerOptionsExtension)extension.WithConnectionString(
+                    string.IsNullOrWhiteSpace(ConnectionString) ? null : ConnectionString);
+            }
+            else
+            {
+                extension = ConnectionStringBuilder != null
+                    ? extension.WithConnectionStringBuilder(ConnectionStringBuilder)
+                    : (SpannerOptionsExtension)extension.WithConnectionString(ConnectionString);
+            }
 
             var options = ((DbContextOptions)Dependencies.ContextOptions).WithExtension(extension);
 
 #pragma warning disable EF1001
             var dependencies = Dependencies with { ContextOptions = options };
 #pragma warning restore EF1001
-            var masterConnection = new SpannerRelationalConnection(dependencies);
+            var masterConnection = new SpannerRelationalConnection(dependencies, sharedSpannerConnection);
             CopyRuntimeStateTo(masterConnection);
             return masterConnection;
         }

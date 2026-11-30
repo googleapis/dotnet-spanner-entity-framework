@@ -33,12 +33,21 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
     /// </summary>
     public class SpannerRetriableConnection : DbConnection
     {
+        private readonly bool _ownsConnection;
         private bool _disposed;
 
         // TODO: Consider whether this could be made internal
         public SpannerRetriableConnection(SpannerConnection connection)
+            : this(connection, ownsConnection: true)
+        {
+        }
+
+        // Used by master connections to wrap a caller-supplied SpannerConnection (preserving credentials
+        // and builder settings) without taking ownership of its disposal lifecycle.
+        internal SpannerRetriableConnection(SpannerConnection connection, bool ownsConnection)
         {
             SpannerConnection = connection;
+            _ownsConnection = ownsConnection;
         }
 
         protected override void Dispose(bool disposing)
@@ -47,7 +56,7 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
             {
                 return;
             }
-            if (disposing)
+            if (disposing && _ownsConnection)
             {
                 SpannerConnection.Dispose();
             }
@@ -102,7 +111,7 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal
         /// <param name="cancellationToken">A <see cref="CancellationToken" /> cancellation token to monitor for the asynchronous operation.</param>
         /// <returns>A new read-only transaction with the specified <see cref="TimestampBound"/></returns>
         public async Task<SpannerReadOnlyTransaction> BeginReadOnlyTransactionAsync(TimestampBound timestampBound, CancellationToken cancellationToken = default) =>
-            new SpannerReadOnlyTransaction(this, await SpannerConnection.BeginReadOnlyTransactionAsync(timestampBound, cancellationToken));
+            new SpannerReadOnlyTransaction(this, await SpannerConnection.BeginReadOnlyTransactionAsync(timestampBound, cancellationToken).ConfigureAwait(false));
 
         /// <summary>
         /// Begins a new read/write transaction on the connection. The transaction will automatically be

@@ -39,11 +39,13 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal
 
         private readonly object _lck = new object();
         private bool _enabled = true;
+        private bool _isInvalidated;
         private string _connectionString;
         private ChannelCredentials _channelCredentials;
         private SpannerConnectionStringBuilder _connectionStringBuilder;
 
-        private SpannerModelValidationConnectionProvider()
+        // Internal so unit tests can construct isolated instances without mutating the static Instance.
+        internal SpannerModelValidationConnectionProvider()
         {
         }
 
@@ -62,6 +64,17 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal
             }
         }
 
+        internal bool IsDatabaseModelValidationEnabled
+        {
+            get
+            {
+                lock (_lck)
+                {
+                    return _enabled;
+                }
+            }
+        }
+
         /// <summary>
         /// This is internal functionality and not intended for public use.
         /// 
@@ -73,17 +86,36 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal
         {
             lock (_lck)
             {
-                _connectionString = null;
-                _channelCredentials = null;
-                _connectionStringBuilder = null;
+                InvalidateLocked();
+                _isInvalidated = false;
             }
+        }
+
+        // Marks database validation unavailable until Reset() is called, without altering the user-controlled
+        // _enabled flag. Used when credentials cannot be extracted (external SpannerConnection) or conflict.
+        internal void Invalidate()
+        {
+            lock (_lck)
+            {
+                InvalidateLocked();
+            }
+        }
+
+        private void InvalidateLocked()
+        {
+            _connectionString = null;
+            _channelCredentials = null;
+            _connectionStringBuilder = null;
+            _isInvalidated = true;
         }
 
         internal SpannerConnection GetConnection()
         {
             lock (_lck)
             {
-                return !_enabled || _connectionString == null ? null : new SpannerConnection(_connectionString, _channelCredentials);
+                return !_enabled || _isInvalidated || _connectionString == null
+                    ? null
+                    : new SpannerConnection(_connectionString, _channelCredentials);
             }
         }
 
@@ -91,22 +123,36 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal
         {
             lock (_lck)
             {
-                if (_connectionString == null && _connectionStringBuilder != null)
+                if (_isInvalidated)
                 {
-                    // This means that the provider has already seen at least two different
-                    // connection strings.
+                    // This means that the provider has already seen incompatible connection configurations
+                    // or an external SpannerConnection whose credentials cannot be safely extracted.
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(value))
+                {
+                    if (_connectionStringBuilder != null)
+                    {
+                        InvalidateLocked();
+                    }
                     return;
                 }
 
                 var builder = new SpannerConnectionStringBuilder(value);
-                // Ignore connection strings without a valid database.
+                // Ignore initial connection strings without a valid database, but invalidate if a
+                // different valid database was already registered so the new context cannot borrow it.
                 if (builder.DatabaseName == null)
                 {
+                    if (_connectionStringBuilder != null)
+                    {
+                        InvalidateLocked();
+                    }
                     return;
                 }
                 // Check if this is the first valid connection string that has been set.
                 // If so, register this as THE connection string and use that for validation.
-                if (_connectionString == null && _connectionStringBuilder == null)
+                if (_connectionStringBuilder == null)
                 {
                     // This is the first valid connection string.
                     _connectionStringBuilder = builder;
@@ -114,16 +160,16 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal
                     _channelCredentials = channelCredentials;
                     return;
                 }
-                // This is not the first valid connection string. Check whether the new
-                // connection string is connecting to the same database. If it is, it is
-                // still safe to do validation against the database.
-                if (!builder.DatabaseName.Equals(_connectionStringBuilder?.DatabaseName))
+                // Comparing only DatabaseName is insufficient: two contexts targeting the same database
+                // may use different endpoints (e.g. emulator vs production) or different ChannelCredentials.
+                // Require equivalent connection settings and matching credentials to keep validation active.
+                if (!builder.DatabaseName.Equals(_connectionStringBuilder.DatabaseName)
+                    || !builder.EquivalentTo(_connectionStringBuilder)
+                    || !Equals(_channelCredentials, channelCredentials))
                 {
-                    // The application is connecting to a new database. It is no longer safe
-                    // to validate against the database, as there is no guarantee that the
-                    // order of validation will be equal to the order of calling UseSpanner(connectionString).
-                    _connectionString = null;
-                    _channelCredentials = null;
+                    // It is no longer safe to validate against the database, as there is no guarantee that
+                    // the order of validation will match the order of calling UseSpanner.
+                    InvalidateLocked();
                 }
             }
         }
