@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+using Google.Apis.Auth.OAuth2;
 using Google.Cloud.EntityFrameworkCore.Spanner.Extensions;
 using Google.Cloud.EntityFrameworkCore.Spanner.Extensions.Internal;
 using Google.Cloud.EntityFrameworkCore.Spanner.Infrastructure;
+using Google.Cloud.EntityFrameworkCore.Spanner.Infrastructure.Internal;
 using Google.Cloud.EntityFrameworkCore.Spanner.Storage.Internal;
 using Google.Cloud.EntityFrameworkCore.Spanner.Tests.TestUtilities;
 using Google.Cloud.Spanner.Data;
@@ -255,6 +257,395 @@ namespace Google.Cloud.EntityFrameworkCore.Spanner.Tests.Storage
                 unhandledProperties.Count == 0,
                 $"The following writable properties on {nameof(ISpannerRelationalConnection)} or its base interfaces are not accounted for: " +
                 $"{string.Join(", ", unhandledProperties)}.");
+        }
+
+        private static (DbContext Context, SpannerRelationalConnection Connection) CreateConnectionContext(SpannerConnection userConnection)
+        {
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder()
+                .UseInternalServiceProvider(serviceProvider)
+                .UseSpanner(
+                    userConnection,
+                    _ => SpannerModelValidationConnectionProvider.Instance.EnableDatabaseModelValidation(false));
+
+            var context = new DbContext(optionsBuilder.Options);
+            return (context, (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>());
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenConfiguredWithExistingConnectionWithChannelCredentials_PreservesUnderlyingConnection()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            SpannerRetriableConnection originalDbConnection;
+            SpannerRetriableConnection masterDbConnection;
+            using (context)
+            {
+                originalDbConnection = Assert.IsType<SpannerRetriableConnection>(relationalConnection.DbConnection);
+
+                var masterConnection = relationalConnection.CreateMasterConnection();
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+
+                Assert.NotSame(originalDbConnection, masterDbConnection);
+                Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+                Assert.False(originalDbConnection.IsDisposed);
+                Assert.False(masterDbConnection.IsDisposed);
+
+                masterConnection.Dispose();
+                Assert.True(masterDbConnection.IsDisposed);
+                Assert.False(originalDbConnection.IsDisposed);
+            }
+
+            Assert.False(originalDbConnection.IsDisposed);
+        }
+
+        [Fact]
+        public async Task CreateMasterConnection_WhenConfiguredWithExistingConnectionWithChannelCredentials_PreservesUnderlyingConnectionAsync()
+        {
+            await using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            await using var _ = context;
+            var originalDbConnection = Assert.IsType<SpannerRetriableConnection>(relationalConnection.DbConnection);
+
+            var masterConnection = relationalConnection.CreateMasterConnection();
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+
+            Assert.NotSame(originalDbConnection, masterDbConnection);
+            Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+            Assert.False(masterDbConnection.IsDisposed);
+
+            await masterConnection.DisposeAsync();
+
+            Assert.True(masterDbConnection.IsDisposed);
+            Assert.False(originalDbConnection.IsDisposed);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenConfiguredWithExistingConnectionWithGoogleCredential_PreservesUnderlyingConnection()
+        {
+            var credential = GoogleCredential.FromAccessToken("test-token");
+            using var userConnection = new SpannerConnection(TestConnectionString, credential);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            using var _ = context;
+
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+
+            Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenCalledTwiceOnExistingConnection_PreservesUnderlyingConnectionAndDisposal()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            using var _ = context;
+            var originalDbConnection = Assert.IsType<SpannerRetriableConnection>(relationalConnection.DbConnection);
+
+            var firstMasterConnection = relationalConnection.CreateMasterConnection();
+            var firstMasterDbConnection = Assert.IsType<SpannerRetriableConnection>(firstMasterConnection.DbConnection);
+            var secondMasterConnection = firstMasterConnection.CreateMasterConnection();
+            var secondMasterDbConnection = Assert.IsType<SpannerRetriableConnection>(secondMasterConnection.DbConnection);
+
+            Assert.Same(userConnection, secondMasterDbConnection.SpannerConnection);
+
+            secondMasterConnection.Dispose();
+            firstMasterConnection.Dispose();
+
+            Assert.True(secondMasterDbConnection.IsDisposed);
+            Assert.True(firstMasterDbConnection.IsDisposed);
+            Assert.False(originalDbConnection.IsDisposed);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenExistingConnectionHasEmptyConnectionString_Succeeds()
+        {
+            using var userConnection = new SpannerConnection();
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            using var _ = context;
+
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+
+            Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+            Assert.True(string.IsNullOrEmpty(masterConnection.ConnectionString));
+        }
+
+        [Fact]
+        public void UseSpanner_WhenOverridingConnectionStringWithChannelCredentials_ClearsConnectionStringBuilder()
+        {
+            var overriddenConnectionString = "Data Source=projects/p2/instances/i2/databases/d2";
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder()
+                .UseInternalServiceProvider(serviceProvider)
+                .UseSpanner(
+                    TestConnectionString,
+                    _ => SpannerModelValidationConnectionProvider.Instance.EnableDatabaseModelValidation(false),
+                    ChannelCredentials.Insecure)
+                .UseSpanner(overriddenConnectionString);
+
+            using var context = new DbContext(optionsBuilder.Options);
+            var relationalConnection = (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>();
+
+            Assert.Null(relationalConnection.ConnectionStringBuilder);
+            Assert.Equal(overriddenConnectionString, relationalConnection.ConnectionString);
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var spannerMasterConnection = Assert.IsType<SpannerRelationalConnection>(masterConnection);
+            Assert.Null(spannerMasterConnection.ConnectionStringBuilder);
+            Assert.Equal(overriddenConnectionString, spannerMasterConnection.ConnectionString);
+        }
+
+        [Fact]
+        public void UseSpanner_WhenOverridingWithExistingConnection_ClearsConnectionStringBuilder()
+        {
+            var connectionString2 = "Data Source=projects/p2/instances/i2/databases/d2";
+            using var userConnection = new SpannerConnection(connectionString2, ChannelCredentials.Insecure);
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder()
+                .UseInternalServiceProvider(serviceProvider)
+                .UseSpanner(
+                    TestConnectionString,
+                    _ => SpannerModelValidationConnectionProvider.Instance.EnableDatabaseModelValidation(false),
+                    ChannelCredentials.Insecure)
+                .UseSpanner(userConnection);
+
+            using var context = new DbContext(optionsBuilder.Options);
+            var relationalConnection = (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>();
+
+            Assert.Null(relationalConnection.ConnectionStringBuilder);
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var spannerMasterConnection = Assert.IsType<SpannerRelationalConnection>(masterConnection);
+            Assert.Null(spannerMasterConnection.ConnectionStringBuilder);
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(spannerMasterConnection.DbConnection);
+            Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+        }
+
+        [Fact]
+        public void UseSpanner_WhenSpannerConnectionIsNull_ThrowsArgumentNullException()
+        {
+            var optionsBuilder = new DbContextOptionsBuilder();
+            var genericOptionsBuilder = new DbContextOptionsBuilder<DbContext>();
+
+            var exception = Assert.Throws<ArgumentNullException>(() => optionsBuilder.UseSpanner((SpannerConnection)null));
+            Assert.Equal("connection", exception.ParamName);
+
+            var genericException = Assert.Throws<ArgumentNullException>(() => genericOptionsBuilder.UseSpanner((SpannerConnection)null));
+            Assert.Equal("connection", genericException.ParamName);
+        }
+
+        [Fact]
+        public void UseSpanner_WhenOverridingExistingConnectionWithConnectionString_UsesNewConnectionString()
+        {
+            var connectionString2 = "Data Source=projects/p2/instances/i2/databases/d2";
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder()
+                .UseInternalServiceProvider(serviceProvider)
+                .UseSpanner(
+                    userConnection,
+                    _ => SpannerModelValidationConnectionProvider.Instance.EnableDatabaseModelValidation(false))
+                .UseSpanner(connectionString2);
+
+            using var context = new DbContext(optionsBuilder.Options);
+            var relationalConnection = (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>();
+
+            Assert.Equal(connectionString2, relationalConnection.ConnectionString);
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+            Assert.NotSame(userConnection, masterDbConnection.SpannerConnection);
+            Assert.Equal("d2", masterDbConnection.Database);
+        }
+
+        [Fact]
+        public void SpannerOptionsExtension_WithConnectionOwned_ClearsConnectionStringBuilder()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var builder = new SpannerConnectionStringBuilder(TestConnectionString, ChannelCredentials.Insecure);
+            var extension = new SpannerOptionsExtension()
+                .WithConnectionStringBuilder(builder);
+
+            var overridden = (SpannerOptionsExtension)extension
+                .WithConnection(userConnection, owned: false);
+
+            Assert.Null(overridden.ConnectionStringBuilder);
+            Assert.Same(userConnection, overridden.Connection);
+        }
+
+        [Fact]
+        public void UseSpanner_WhenOverridingExistingConnectionWithConnectionStringAndCredentials_UsesConnectionStringBuilder()
+        {
+            var connectionString2 = "Data Source=projects/p2/instances/i2/databases/d2";
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder()
+                .UseInternalServiceProvider(serviceProvider)
+                .UseSpanner(
+                    userConnection,
+                    _ => SpannerModelValidationConnectionProvider.Instance.EnableDatabaseModelValidation(false))
+                .UseSpanner(connectionString2, spannerOptionsAction: null, ChannelCredentials.Insecure);
+
+            using var context = new DbContext(optionsBuilder.Options);
+            var relationalConnection = (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>();
+
+            Assert.NotNull(relationalConnection.ConnectionStringBuilder);
+            Assert.Equal("d2", relationalConnection.ConnectionStringBuilder.SpannerDatabase);
+            using var masterConnection = relationalConnection.CreateMasterConnection();
+            var masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+            Assert.NotSame(userConnection, masterDbConnection.SpannerConnection);
+            Assert.Equal("d2", masterDbConnection.Database);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_OwnedConnection_DisposesOnException()
+        {
+            var relationalConnection = CreateConnection();
+            SpannerRetriableConnection masterDbConnection = null;
+
+            void Execute()
+            {
+                using var masterConnection = relationalConnection.CreateMasterConnection();
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+                Assert.False(masterDbConnection.IsDisposed);
+                throw new InvalidOperationException("Simulated failure");
+            }
+
+            Assert.Throws<InvalidOperationException>(Execute);
+
+            Assert.NotNull(masterDbConnection);
+            Assert.True(masterDbConnection.IsDisposed);
+        }
+
+        [Fact]
+        public async Task CreateMasterConnection_OwnedConnection_DisposesOnExceptionAsync()
+        {
+            var relationalConnection = CreateConnection();
+            SpannerRetriableConnection masterDbConnection = null;
+
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await using var masterConnection = relationalConnection.CreateMasterConnection();
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+                Assert.False(masterDbConnection.IsDisposed);
+                await Task.Yield();
+                throw new InvalidOperationException("Simulated failure");
+            });
+
+            Assert.NotNull(masterDbConnection);
+            Assert.True(masterDbConnection.IsDisposed);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenConfiguredWithExistingConnection_DoesNotDisposeOriginalConnectionOnException()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            using var _ = context;
+            var originalDbConnection = Assert.IsType<SpannerRetriableConnection>(relationalConnection.DbConnection);
+            SpannerRetriableConnection masterDbConnection = null;
+
+            void Execute()
+            {
+                using var masterConnection = relationalConnection.CreateMasterConnection();
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+                Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+                Assert.False(masterDbConnection.IsDisposed);
+                throw new InvalidOperationException("Simulated failure");
+            }
+
+            Assert.Throws<InvalidOperationException>(Execute);
+
+            Assert.NotNull(masterDbConnection);
+            Assert.True(masterDbConnection.IsDisposed);
+            Assert.False(originalDbConnection.IsDisposed);
+            Assert.Equal("d1", userConnection.Database);
+        }
+
+        [Fact]
+        public async Task CreateMasterConnection_WhenConfiguredWithExistingConnection_DoesNotDisposeOriginalConnectionOnExceptionAsync()
+        {
+            await using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var (context, relationalConnection) = CreateConnectionContext(userConnection);
+            await using var _ = context;
+            var originalDbConnection = Assert.IsType<SpannerRetriableConnection>(relationalConnection.DbConnection);
+            SpannerRetriableConnection masterDbConnection = null;
+
+            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            {
+                await using var masterConnection = relationalConnection.CreateMasterConnection();
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+                Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+                Assert.False(masterDbConnection.IsDisposed);
+                await Task.Yield();
+                throw new InvalidOperationException("Simulated failure");
+            });
+
+            Assert.NotNull(masterDbConnection);
+            Assert.True(masterDbConnection.IsDisposed);
+            Assert.False(originalDbConnection.IsDisposed);
+            Assert.Equal("d1", userConnection.Database);
+        }
+
+        [Fact]
+        public void CreateMasterConnection_WhenOptionsExtensionHasRawSpannerConnection_PreservesUnderlyingConnection()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+            var serviceProvider = SpannerTestHelpers.Instance.CreateServiceProvider();
+            var optionsBuilder = new DbContextOptionsBuilder();
+            optionsBuilder.UseInternalServiceProvider(serviceProvider);
+            var extension = new SpannerOptionsExtension().WithConnection(userConnection);
+            ((IDbContextOptionsBuilderInfrastructure)optionsBuilder).AddOrUpdateExtension(extension);
+
+            using var context = new DbContext(optionsBuilder.Options);
+            var relationalConnection = (SpannerRelationalConnection)context.GetService<ISpannerRelationalConnection>();
+
+            SpannerRetriableConnection masterDbConnection;
+            using (var masterConnection = relationalConnection.CreateMasterConnection())
+            {
+                masterDbConnection = Assert.IsType<SpannerRetriableConnection>(masterConnection.DbConnection);
+                Assert.Same(userConnection, masterDbConnection.SpannerConnection);
+                Assert.False(masterDbConnection.IsDisposed);
+            }
+
+            Assert.True(masterDbConnection.IsDisposed);
+            Assert.Equal("d1", userConnection.Database);
+        }
+
+        [Fact]
+        public void UseSpanner_WithCallerSpannerConnection_DisposingDbConnectionDoesNotDisposeCallerConnection()
+        {
+            using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+
+            var options = new DbContextOptionsBuilder()
+                .UseSpanner(userConnection)
+                .Options;
+
+            using var context = new DbContext(options);
+            var dbConnection = Assert.IsType<SpannerRetriableConnection>(context.Database.GetDbConnection());
+            Assert.Same(userConnection, dbConnection.SpannerConnection);
+
+            dbConnection.Dispose();
+
+            Assert.True(dbConnection.IsDisposed);
+            Assert.Equal("d1", userConnection.Database);
+        }
+
+        [Fact]
+        public async Task UseSpanner_WithCallerSpannerConnection_DisposingDbConnectionDoesNotDisposeCallerConnectionAsync()
+        {
+            await using var userConnection = new SpannerConnection(TestConnectionString, ChannelCredentials.Insecure);
+
+            var options = new DbContextOptionsBuilder()
+                .UseSpanner(userConnection)
+                .Options;
+
+            await using var context = new DbContext(options);
+            var dbConnection = Assert.IsType<SpannerRetriableConnection>(context.Database.GetDbConnection());
+            Assert.Same(userConnection, dbConnection.SpannerConnection);
+
+            await dbConnection.DisposeAsync();
+
+            Assert.True(dbConnection.IsDisposed);
+            Assert.Equal("d1", userConnection.Database);
         }
     }
 #pragma warning restore EF1001
