@@ -701,12 +701,110 @@ WHERE `SingerId` = 4;
         }
 
         [Fact]
+        public virtual void SpannerIdentityOptionsData_DeserializeNull_ReturnsDefault()
+        {
+            var options = SpannerIdentityOptionsData.Deserialize(null);
+            Assert.Equal(SpannerIdentityOptionsData.Default, options);
+        }
+
+        [Theory]
+        [InlineData(GenerationStrategy.GeneratedByDefault, "BIT_REVERSED_POSITIVE")]
+        [InlineData(GenerationStrategy.GeneratedAlways, "CUSTOM_KIND")]
+        [InlineData(GenerationStrategy.AutoIncrement, "_CUSTOM_KIND_2")]
+        [InlineData(GenerationStrategy.Disabled, "BIT_REVERSED_POSITIVE")]
+        public virtual void SpannerIdentityOptionsData_SerializeAndDeserialize_RoundTrips(
+            GenerationStrategy generationStrategy,
+            string sequenceKind)
+        {
+            var original = new SpannerIdentityOptionsData
+            {
+                GenerationStrategy = generationStrategy,
+                SequenceKind = sequenceKind,
+            };
+
+            var roundTripped = SpannerIdentityOptionsData.Deserialize(original.Serialize());
+            Assert.Equal(original, roundTripped);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("   ")]
+        [InlineData("no quotes")]
+        [InlineData("'")]
+        [InlineData("'abc")]
+        [InlineData("'''")]
+        [InlineData("'''''")]
+        [InlineData("'a''")]
+        [InlineData("'GeneratedAlways', 'b''")]
+        [InlineData("'GeneratedAlways', '''")]
+        [InlineData("'a''', 'b''")]
+        [InlineData("'a'', 'b''")]
+        [InlineData("'GeneratedAlways', 'b")]
+        [InlineData("'GeneratedAlways'")]
+        [InlineData("'GeneratedAlways'   ")]
+        [InlineData("'GeneratedAlways',")]
+        [InlineData("'GeneratedAlways',   ")]
+        [InlineData("'GeneratedAlways', CUSTOM_KIND")]
+        [InlineData("'GeneratedAlways',, 'CUSTOM_KIND'")]
+        [InlineData(", 'CUSTOM_KIND'")]
+        [InlineData("''")]
+        [InlineData("CUSTOM_KIND'GeneratedAlways'")]
+        [InlineData("garbage 'GeneratedAlways', 'CUSTOM_KIND'")]
+        [InlineData("'GeneratedAlways' 'CUSTOM_KIND'")]
+        [InlineData("'GeneratedAlways', 'CUSTOM_KIND', 'EXTRA'")]
+        [InlineData("'GeneratedAlways', 'CUSTOM_KIND' ) DROP TABLE Users; --")]
+        public virtual void SpannerIdentityOptionsData_DeserializeMalformedQuotes_ThrowsArgumentException(string serializedOptions)
+        {
+            var exception = Assert.Throws<ArgumentException>(() => SpannerIdentityOptionsData.Deserialize(serializedOptions));
+            Assert.IsType<FormatException>(exception.InnerException);
+        }
+
+        [Theory]
+        [InlineData("'GeneratedAlways', ''", GenerationStrategy.GeneratedAlways, "BIT_REVERSED_POSITIVE")]
+        [InlineData("'', 'CUSTOM_KIND'", GenerationStrategy.GeneratedByDefault, "CUSTOM_KIND")]
+        [InlineData("'', ''", GenerationStrategy.GeneratedByDefault, "BIT_REVERSED_POSITIVE")]
+        [InlineData("'999', 'CUSTOM_KIND'", GenerationStrategy.GeneratedByDefault, "CUSTOM_KIND")]
+        [InlineData("  'GeneratedAlways' , 'CUSTOM_KIND'  ", GenerationStrategy.GeneratedAlways, "CUSTOM_KIND")]
+        [InlineData("\t'GeneratedAlways'\r\n,\t'CUSTOM_KIND'\n", GenerationStrategy.GeneratedAlways, "CUSTOM_KIND")]
+        [InlineData("'GeneratedAlways','CUSTOM_KIND'", GenerationStrategy.GeneratedAlways, "CUSTOM_KIND")]
+        public virtual void SpannerIdentityOptionsData_DeserializeEscapedQuotesAndEmptyValues_Succeeds(
+            string serializedOptions,
+            GenerationStrategy expectedGenerationStrategy,
+            string expectedSequenceKind)
+        {
+            var options = SpannerIdentityOptionsData.Deserialize(serializedOptions);
+            Assert.Equal(expectedGenerationStrategy, options.GenerationStrategy);
+            Assert.Equal(expectedSequenceKind, options.SequenceKind);
+        }
+
+        [Theory]
+        [InlineData("'GeneratedAlways', 'a''b'", "Invalid sequence kind 'a'b'.")]
+        [InlineData("'GeneratedAlways', ''''", "Invalid sequence kind '''.")]
+        [InlineData("'GeneratedAlways', 'a''b''c'", "Invalid sequence kind 'a'b'c'.")]
+        [InlineData("'GeneratedAlways', ''''''", "Invalid sequence kind ''''.")]
+        public virtual void SpannerIdentityOptionsData_DeserializeEscapedQuotesInSequenceKind_UnescapesBeforeValidation(
+            string serializedOptions,
+            string expectedMessagePrefix)
+        {
+            var exception = Assert.Throws<ArgumentException>(() => SpannerIdentityOptionsData.Deserialize(serializedOptions));
+            var innerException = Assert.IsType<ArgumentException>(exception.InnerException);
+            Assert.StartsWith(expectedMessagePrefix, innerException.Message);
+        }
+
+        [Fact]
         public virtual void CreateTableOperation_SerializedInvalidSequenceKind_ThrowsArgumentException()
         {
             var exception = Assert.Throws<ArgumentException>(() =>
                 GenerateCreateTableWithIdentity("'GeneratedByDefault', 'BIT_REVERSED_POSITIVE); DROP TABLE Users; --'"));
             var innerException = Assert.IsType<ArgumentException>(exception.InnerException);
             Assert.Contains("Invalid sequence kind", innerException.Message);
+        }
+
+        [Fact]
+        public virtual void CreateTableOperation_SerializedUnterminatedQuote_ThrowsArgumentException()
+        {
+            var exception = Assert.Throws<ArgumentException>(() => GenerateCreateTableWithIdentity("'abc"));
+            Assert.IsType<FormatException>(exception.InnerException);
         }
 
         [Theory]
