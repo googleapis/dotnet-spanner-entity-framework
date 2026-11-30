@@ -75,7 +75,7 @@ public class SpannerCommand : DbCommand, ICloneable
         set => RequestOptions.RequestTag = value;
     }
 
-    private RequestOptions RequestOptions { get; } = new ();
+    private RequestOptions RequestOptions { get; init; } = new ();
     
     private bool _disposed;
         
@@ -137,17 +137,18 @@ public class SpannerCommand : DbCommand, ICloneable
         var spannerParams = Parameters.CreateSpannerParams(prepare: mode == ExecuteSqlRequest.Types.QueryMode.Plan);
         var queryParams = spannerParams.Item1;
         var paramTypes = spannerParams.Item2;
+        var requestOptions = RequestOptions.Clone();
+        if (_transaction?.Tag != null)
+        {
+            requestOptions.TransactionTag = _transaction.Tag;
+        }
         var statement = new ExecuteSqlRequest
         {
             Sql = sql,
             Params = queryParams,
-            RequestOptions = RequestOptions,
+            RequestOptions = requestOptions,
             QueryMode = mode,
         };
-        if (_transaction?.Tag != null)
-        {
-            RequestOptions.TransactionTag = _transaction?.Tag;
-        }
 
         statement.ParamTypes.Add(paramTypes);
         if (SingleUseReadOnlyTransactionOptions != null)
@@ -466,6 +467,8 @@ public class SpannerCommand : DbCommand, ICloneable
             CommandTimeout = CommandTimeout,
             CommandType = CommandType,
             DesignTimeVisible = DesignTimeVisible,
+            SingleUseReadOnlyTransactionOptions = SingleUseReadOnlyTransactionOptions?.Clone(),
+            RequestOptions = RequestOptions.Clone(),
         };
         (DbParameterCollection as SpannerParameterCollection)?.CloneTo(clone.Parameters);
         return clone;
