@@ -99,8 +99,15 @@ public class SpannerIdentityOptionsData : IEquatable<SpannerIdentityOptionsData>
         try
         {
             var position = 0;
+            SkipWhitespace(value, ref position);
             data.GenerationStrategy = AsGenerationStrategy(ExtractValue(value, ref position)) ?? Default.GenerationStrategy;
+            ConsumeCommaSeparator(value, ref position);
             data.SequenceKind = ExtractValue(value, ref position) ?? Default.SequenceKind;
+            SkipWhitespace(value, ref position);
+            if (position != value.Length)
+            {
+                throw new FormatException($"Unexpected trailing content at position {position}.");
+            }
             return data;
         }
         catch (Exception ex)
@@ -119,22 +126,71 @@ public class SpannerIdentityOptionsData : IEquatable<SpannerIdentityOptionsData>
         builder.Append("'");
     }
 
+    private static void SkipWhitespace(string value, ref int position)
+    {
+        while (position < value.Length && char.IsWhiteSpace(value[position]))
+        {
+            position++;
+        }
+    }
+
+    private static void ConsumeCommaSeparator(string value, ref int position)
+    {
+        SkipWhitespace(value, ref position);
+        if (position >= value.Length || value[position] != ',')
+        {
+            throw new FormatException($"Expected ',' separator at position {position}.");
+        }
+        position++;
+        SkipWhitespace(value, ref position);
+    }
+
     private static string ExtractValue(string value, ref int position)
     {
-        position = value.IndexOf('\'', position) + 1;
-
-        var end = value.IndexOf('\'', position);
-
-        while (end + 1 < value.Length
-               && value[end + 1] == '\'')
+        if (position >= value.Length || value[position] != '\'')
         {
-            end = value.IndexOf('\'', end + 2);
+            throw new FormatException($"Expected opening quote at position {position}.");
         }
 
-        var extracted = value.Substring(position, end - position).Replace("''", "'");
-        position = end + 1;
+        var start = position;
+        var contentStart = start + 1;
+        var index = contentStart;
+        var length = value.Length;
+        var hasEscapedQuotes = false;
 
-        return extracted.Length == 0 ? null : extracted;
+        while (index < length)
+        {
+            var quoteIndex = value.IndexOf('\'', index);
+            if (quoteIndex == -1)
+            {
+                break;
+            }
+
+            // Annotation serialization (EscapeAndQuote) doubles single quotes ('') per EF Core
+            // conventions rather than using GoogleSQL backslash escaping.
+            // Meaning: Double single quotes ('') is never sent to Spanner. It is only
+            // serialized as part of the migrations definition, e.g.
+            // Id = table.Column<long>(nullable: false).Annotation("Spanner:Identity", "'GeneratedByDefault', 'BIT_REVERSED_POSITIVE'"),
+            // Note that no valid Spanner annotation or identity value contains any
+            // single quotes, so in real life, it will never contain any double single quotes.
+            if (quoteIndex + 1 < length && value[quoteIndex + 1] == '\'')
+            {
+                hasEscapedQuotes = true;
+                index = quoteIndex + 2;
+                continue;
+            }
+
+            position = quoteIndex + 1;
+            if (quoteIndex == contentStart)
+            {
+                return null;
+            }
+
+            var extracted = value.Substring(contentStart, quoteIndex - contentStart);
+            return hasEscapedQuotes ? extracted.Replace("''", "'") : extracted;
+        }
+
+        throw new FormatException($"Unterminated quote starting at position {start}.");
     }
 
     private static GenerationStrategy? AsGenerationStrategy(string value)
@@ -143,7 +199,8 @@ public class SpannerIdentityOptionsData : IEquatable<SpannerIdentityOptionsData>
         {
             return null;
         }
-        if (Enum.TryParse<GenerationStrategy>(value, out var generationStrategy))
+        if (Enum.TryParse<GenerationStrategy>(value, out var generationStrategy)
+            && Enum.IsDefined(generationStrategy))
         {
             return generationStrategy;
         }
