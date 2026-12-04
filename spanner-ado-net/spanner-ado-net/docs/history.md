@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.2.2](https://github.com/googleapis/dotnet-spanner-entity-framework/compare/Google.Cloud.Spanner.DataProvider-1.2.1...Google.Cloud.Spanner.DataProvider-1.2.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ADO.NET:** evict idle ADO.NET connection pools by timeout and LRU cap ([#884](https://github.com/googleapis/dotnet-spanner-entity-framework/issues/884)) ([bf57f9d](https://github.com/googleapis/dotnet-spanner-entity-framework/commit/bf57f9d0c08d3d9cda69ee5e2c4074fdd32c13dd))
+* **ADO.NET:** isolate connection builders and validate ChangeDatabase ([#885](https://github.com/googleapis/dotnet-spanner-entity-framework/issues/885)) ([82f5b9f](https://github.com/googleapis/dotnet-spanner-entity-framework/commit/82f5b9f120caec03a4f3143cf145d956dfb24fc9))
+* **ADO.NET:** prevent command tag leaks and validate batch state ([#890](https://github.com/googleapis/dotnet-spanner-entity-framework/issues/890)) ([bacb46c](https://github.com/googleapis/dotnet-spanner-entity-framework/commit/bacb46ccb28d1404a627820f2039a07639b7bd2d))
+* **ADO.NET:** prevent connection-string option injection ([#886](https://github.com/googleapis/dotnet-spanner-entity-framework/issues/886)) ([fc2c7f2](https://github.com/googleapis/dotnet-spanner-entity-framework/commit/fc2c7f2196c348142ef70f435d8bc6413234c7fe))
+* **ADO.NET:** quote and validate TableDirect table names ([#889](https://github.com/googleapis/dotnet-spanner-entity-framework/issues/889)) ([9c587c6](https://github.com/googleapis/dotnet-spanner-entity-framework/commit/9c587c61f68f7de700280d9998d44702fd52574d))
+
 ## [1.2.1](https://github.com/googleapis/dotnet-spanner-entity-framework/compare/Google.Cloud.Spanner.DataProvider-1.2.0...Google.Cloud.Spanner.DataProvider-1.2.1) (2026-08-11)
 
 
