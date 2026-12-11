@@ -14,7 +14,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Alpha.Google.Cloud.SpannerLib.MockServer" Version="1.0.0-alpha.20260121173057" />
     <PackageReference Include="coverlet.collector" Version="10.1.1">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -31,6 +30,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\spanner-ado-net-getting-started-guide\spanner-ado-net-getting-started-guide.csproj" />
+    <ProjectReference Include="..\spannerlib-dotnet-mockserver\spannerlib-dotnet-mockserver.csproj" />
     <ProjectReference Include="..\spanner-ado-net-samples\spanner-ado-net-samples.csproj" />
   </ItemGroup>
 
