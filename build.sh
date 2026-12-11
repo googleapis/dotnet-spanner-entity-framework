@@ -90,14 +90,12 @@ build_ado_net() {
   (
     cd "$REPO_ROOT/spanner-ado-net/spanner-ado-net"
 
-    # Ensure go-sql-spanner is present if not skipped by CI
-    if [ ! -d "go-sql-spanner" ]; then
-      source spanner-lib-version.sh
-      git clone https://github.com/googleapis/go-sql-spanner.git --branch "$SPANNER_LIB_BRANCH" go-sql-spanner
-    fi
-
     chmod +x build-binaries.sh
-    ./build-binaries.sh true
+    if [ -d "go-sql-spanner" ]; then
+      ./build-binaries.sh true
+    else
+      ./build-binaries.sh false
+    fi
 
     echo Building dotnet project...
     dotnet build -c Release spanner-ado-net.csproj
