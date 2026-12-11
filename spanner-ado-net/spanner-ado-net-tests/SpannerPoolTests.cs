@@ -1344,7 +1344,7 @@ public class SpannerPoolTests : AbstractMockServerTests
         WithMaxIdlePools("1", () =>
         {
             const string detectDialectQuery =
-                "select option_value from information_schema.database_options where option_name='database_dialect'";
+                "select option_name, option_value from information_schema.database_options where option_name in ('database_dialect', 'default_transaction_isolation')";
             Fixture.SpannerMock.AddOrUpdateStatementResult(
                 detectDialectQuery,
                 StatementResult.CreateException(new RpcException(new Status(StatusCode.NotFound, "Database not found"))));
@@ -1355,11 +1355,7 @@ public class SpannerPoolTests : AbstractMockServerTests
                 Assert.That(SpannerPool.CachedPoolCount, Is.EqualTo(0));
             }
 
-            Fixture.SpannerMock.AddOrUpdateStatementResult(
-                detectDialectQuery,
-                StatementResult.CreateResultSet(
-                    [Tuple.Create(TypeCode.String, "option_value")],
-                    [["GOOGLE_STANDARD_SQL"]]));
+            Fixture.SpannerMock.AddDialectResult();
 
             using (var connection = new SpannerConnection(ConnectionString))
             {
