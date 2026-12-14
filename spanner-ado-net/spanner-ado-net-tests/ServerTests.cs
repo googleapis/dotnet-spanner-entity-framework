@@ -131,10 +131,7 @@ public class ServerTests
         Assert.That(IPAddress.IsLoopback(IPAddress.Parse(host)), Is.True, $"Expected loopback address, got: {address}");
 
         await AssertTransportAuthChecksAsync(token => GrpcLibSpanner.ForTcpSocket(address, token), _server.AuthToken!);
-        using (var oneArgTcpChannel = GrpcLibSpanner.ForTcpSocket(address))
-        {
-            await AssertUnauthenticatedClientAsync(oneArgTcpChannel);
-        }
+        await AssertUnauthenticatedClientAsync(() => GrpcLibSpanner.ForTcpSocket(address));
 
         var firstToken = _server.AuthToken!;
         _server.Stop();
@@ -145,8 +142,7 @@ public class ServerTests
         AssertValidAuthToken(_server.AuthToken);
         Assert.That(_server.AuthToken, Is.Not.EqualTo(firstToken));
 
-        using var staleTokenChannel = GrpcLibSpanner.ForTcpSocket(secondAddress, firstToken);
-        await AssertUnauthenticatedClientAsync(staleTokenChannel);
+        await AssertUnauthenticatedClientAsync(() => GrpcLibSpanner.ForTcpSocket(secondAddress, firstToken));
     }
 
     [Test]
@@ -291,10 +287,7 @@ public class ServerTests
         var firstSocket = _server.Start();
         var firstToken = _server.AuthToken;
         AssertValidAuthToken(firstToken);
-        using (var oneArgUnixChannel = GrpcLibSpanner.ForUnixSocket(firstSocket))
-        {
-            await AssertUnauthenticatedClientAsync(oneArgUnixChannel);
-        }
+        await AssertUnauthenticatedClientAsync(() => GrpcLibSpanner.ForUnixSocket(firstSocket));
         Assert.Throws<InvalidOperationException>(() => _server.Start());
         _server.Stop();
         _server.Stop();
@@ -306,8 +299,7 @@ public class ServerTests
         AssertValidAuthToken(_server.AuthToken);
         Assert.That(_server.AuthToken, Is.Not.EqualTo(firstToken));
 
-        using var oldTokenChannel = GrpcLibSpanner.ForUnixSocket(secondSocket, firstToken);
-        await AssertUnauthenticatedClientAsync(oldTokenChannel);
+        await AssertUnauthenticatedClientAsync(() => GrpcLibSpanner.ForUnixSocket(secondSocket, firstToken));
 
         using var channel = GrpcLibSpanner.ForUnixSocket(secondSocket, _server.AuthToken);
         var client = new SpannerLibClient(channel);
@@ -353,8 +345,7 @@ public class ServerTests
         };
         foreach (var token in rejectedTokens)
         {
-            using var channel = createChannel(token);
-            await AssertUnauthenticatedClientAsync(channel);
+            await AssertUnauthenticatedClientAsync(() => createChannel(token));
         }
 
         // Verify wrong/lowercase scheme headers and malformed/duplicate headers are rejected even with the real token.
@@ -390,36 +381,59 @@ public class ServerTests
         }
     }
 
-    private static async Task AssertUnauthenticatedClientAsync(GrpcChannel channel)
+    private static async Task AssertUnauthenticatedClientAsync(Func<GrpcChannel> createChannel)
     {
-        var client = new SpannerLibClient(channel);
-        var infoException = Assert.Throws<RpcException>(() => client.Info(new InfoRequest()))!;
-        Assert.That(infoException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
-
-        var createPoolException = Assert.Throws<RpcException>(() =>
-            client.CreatePool(new CreatePoolRequest { ConnectionString = "projects/p/instances/i/databases/d" }))!;
-        Assert.That(createPoolException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
-
-        using var serverStream = client.ExecuteStreaming(new ExecuteRequest
+        // Use a fresh channel per RPC so repeated early auth aborts on one connection cannot trip
+        // the server's HTTP/2 keepalive ping-strike limit against SocketsHttpHandler's RTT pings.
+        using (var infoChannel = createChannel())
         {
-            ExecuteSqlRequest = new ExecuteSqlRequest { Sql = "SELECT 1" }
-        });
-        var streamException = await Assert.ThrowsAsync<RpcException>(async () => await serverStream.ResponseStream.MoveNext(CancellationToken.None));
-        Assert.That(streamException!.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
-
-        using var bidiStream = client.ConnectionStream();
-        try
-        {
-            await bidiStream.RequestStream.WriteAsync(new ConnectionStreamRequest());
+            var client = new SpannerLibClient(infoChannel);
+            var infoException = Assert.Throws<RpcException>(() => client.Info(new InfoRequest()))!;
+            Assert.That(infoException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
         }
-        catch (RpcException exception) when (exception.StatusCode is StatusCode.Cancelled or StatusCode.Unauthenticated)
+
+        using (var createPoolChannel = createChannel())
         {
-            // When the server rejects the stream immediately in InTapHandle before reading requests,
-            // WriteAsync may fail with Cancelled if the server's stream termination arrives first.
+            var client = new SpannerLibClient(createPoolChannel);
+            var createPoolException = Assert.Throws<RpcException>(() =>
+                client.CreatePool(new CreatePoolRequest { ConnectionString = "projects/p/instances/i/databases/d" }))!;
+            Assert.That(createPoolException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
         }
-        var bidiException = (await Assert.ThrowsAsync<RpcException>(async () =>
-            await bidiStream.ResponseStream.MoveNext(CancellationToken.None)))!;
-        Assert.That(bidiException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
+
+        using (var serverStreamChannel = createChannel())
+        {
+            var client = new SpannerLibClient(serverStreamChannel);
+            using var serverStream = client.ExecuteStreaming(new ExecuteRequest
+            {
+                ExecuteSqlRequest = new ExecuteSqlRequest { Sql = "SELECT 1" }
+            });
+            var streamException = await Assert.ThrowsAsync<RpcException>(async () => await serverStream.ResponseStream.MoveNext(CancellationToken.None));
+            Assert.That(streamException!.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
+        }
+
+        using (var bidiStreamChannel = createChannel())
+        {
+            var client = new SpannerLibClient(bidiStreamChannel);
+            using var bidiStream = client.ConnectionStream();
+            try
+            {
+                await bidiStream.RequestStream.WriteAsync(new ConnectionStreamRequest());
+            }
+            catch (RpcException exception) when (exception.StatusCode is StatusCode.Cancelled or StatusCode.Unauthenticated)
+            {
+                // When the server rejects the stream before reading requests, WriteAsync may fail
+                // with Cancelled or Unauthenticated if the server's stream termination arrives first.
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+            {
+                // If the HTTP/2 stream aborts or is disposed while writing the request frame, the client
+                // stream writer propagates the transport exception directly; ResponseStream.MoveNext below
+                // still verifies that the server rejected the stream with Unauthenticated.
+            }
+            var bidiException = (await Assert.ThrowsAsync<RpcException>(async () =>
+                await bidiStream.ResponseStream.MoveNext(CancellationToken.None)))!;
+            Assert.That(bidiException.StatusCode, Is.EqualTo(StatusCode.Unauthenticated));
+        }
     }
 
     [Test]
