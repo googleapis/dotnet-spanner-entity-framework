@@ -52,11 +52,15 @@ rm -f SpannerLib/*.cs
 rm -f SpannerLibGrpcImpl/*.cs
 rm -f SpannerLibGrpcServer/*.cs
 rm -f SpannerLibGrpcV1/*.cs
+rm -f ../spannerlib-dotnet-mockserver/*.cs
+rm -f ../spanner-ado-net-tests/SpannerLibGrpcTests/*.cs
 
 cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet/*.cs SpannerLib
 cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet-grpc-impl/*.cs SpannerLibGrpcImpl
 cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet-grpc-server/*.cs SpannerLibGrpcServer
 cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet-grpc-v1/*.cs SpannerLibGrpcV1
+cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet-mockserver/*.cs ../spannerlib-dotnet-mockserver
+cp "$REPOSITORY_DIRECTORY"/spannerlib/wrappers/spannerlib-dotnet/spannerlib-dotnet-grpc-tests/*.cs ../spanner-ado-net-tests/SpannerLibGrpcTests
 
 cat <<EOF > spanner-lib-version.sh
 # Pinned googleapis/go-sql-spanner commit SHA matching the synced SpannerLib .NET wrapper sources.

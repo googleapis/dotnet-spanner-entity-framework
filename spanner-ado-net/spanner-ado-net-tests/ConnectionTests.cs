@@ -241,7 +241,7 @@ public class ConnectionTests : AbstractMockServerTests
         SpannerPool.CloseSpannerLib();
         // TODO: Make this a public property in the mock server.
         const string detectDialectQuery =
-            "select option_value from information_schema.database_options where option_name='database_dialect'";
+            "select option_name, option_value from information_schema.database_options where option_name in ('database_dialect', 'default_transaction_isolation')";
         Fixture.SpannerMock.AddOrUpdateStatementResult(detectDialectQuery, StatementResult.CreateException(new RpcException(new Status(StatusCode.NotFound, "Database not found"))));
         await using var conn = new SpannerConnection();
         conn.ConnectionString = ConnectionString;
@@ -277,7 +277,7 @@ public class ConnectionTests : AbstractMockServerTests
         SpannerPool.CloseSpannerLib();
         // TODO: Make this a public property in the mock server.
         const string detectDialectQuery =
-            "select option_value from information_schema.database_options where option_name='database_dialect'";
+            "select option_name, option_value from information_schema.database_options where option_name in ('database_dialect', 'default_transaction_isolation')";
         Fixture.SpannerMock.AddOrUpdateStatementResult(detectDialectQuery, StatementResult.CreateException(new RpcException(new Status(StatusCode.NotFound, "Database not found"))));
         using var conn = new SpannerConnection();
         conn.ConnectionString = ConnectionString;
@@ -286,13 +286,7 @@ public class ConnectionTests : AbstractMockServerTests
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Closed));
         
         // Remove the error and retry.
-        Fixture.SpannerMock.AddOrUpdateStatementResult(detectDialectQuery, StatementResult.CreateResultSet(new List<Tuple<TypeCode, string>>
-        {
-            Tuple.Create<TypeCode, string>(TypeCode.String, "option_value")
-        }, new List<object[]>
-        {
-            new object[] { "GOOGLE_STANDARD_SQL" }
-        }));
+        Fixture.SpannerMock.AddDialectResult();
         conn.Open();
         Assert.That(conn.State, Is.EqualTo(ConnectionState.Open));
     }
