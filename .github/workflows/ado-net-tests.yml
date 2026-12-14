@@ -7,6 +7,7 @@ permissions:
 name: ADO.NET Tests
 jobs:
   units:
+    timeout-minutes: 30
     strategy:
       matrix:
         dotnet-version: ['8.0.x', '9.0.x']
@@ -25,10 +26,22 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+      - name: Read pinned SpannerLib commit
+        id: spannerlib-version
+        working-directory: spanner-ado-net/spanner-ado-net
+        shell: bash
+        run: |
+          commit=$(awk -F= '{gsub(/\r/, "")} /^SPANNER_LIB_COMMIT=/{print $2; exit}' spanner-lib-version.sh)
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SPANNER_LIB_COMMIT in spanner-lib-version.sh must be a 40-character commit SHA (got: '$commit')."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Checkout go-sql-spanner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 'googleapis/go-sql-spanner'
+          ref: ${{ steps.spannerlib-version.outputs.commit }}
           path: spanner-ado-net/spanner-ado-net/go-sql-spanner
           persist-credentials: false
       - name: Build SpannerLib binaries
@@ -56,6 +69,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.os != 'ubuntu-24.04-arm'
 
   integration-tests:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     services:
       emulator:
@@ -79,10 +93,22 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
+      - name: Read pinned SpannerLib commit
+        id: spannerlib-version
+        working-directory: spanner-ado-net/spanner-ado-net
+        shell: bash
+        run: |
+          commit=$(awk -F= '{gsub(/\r/, "")} /^SPANNER_LIB_COMMIT=/{print $2; exit}' spanner-lib-version.sh)
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SPANNER_LIB_COMMIT in spanner-lib-version.sh must be a 40-character commit SHA (got: '$commit')."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Checkout go-sql-spanner
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 'googleapis/go-sql-spanner'
+          ref: ${{ steps.spannerlib-version.outputs.commit }}
           path: spanner-ado-net/spanner-ado-net/go-sql-spanner
           persist-credentials: false
       - name: Build SpannerLib binaries

@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   integration-tests-on-emulator:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     services:
       emulator:

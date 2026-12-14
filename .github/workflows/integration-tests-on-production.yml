@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   check-env:
+    timeout-minutes: 30
     outputs:
       has-key: ${{ steps.project-id.outputs.defined }}
     runs-on: ubuntu-latest

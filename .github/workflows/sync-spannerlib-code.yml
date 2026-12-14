@@ -2,6 +2,12 @@ name: Sync SpannerLib .NET code from go-sql-spanner
 
 on:
   workflow_dispatch: # Allows manual triggering
+    inputs:
+      ref:
+        description: 'Branch, tag, or full 40-character commit SHA in googleapis/go-sql-spanner to sync from'
+        required: false
+        default: 'main'
+        type: string
 
 permissions:
   contents: write
@@ -9,6 +15,7 @@ permissions:
 
 jobs:
   sync-code:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -19,11 +26,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 'googleapis/go-sql-spanner'
+          ref: ${{ inputs.ref || 'main' }}
           path: spanner-ado-net/spanner-ado-net/go-sql-spanner
           persist-credentials: false
 
       - name: Copy SpannerLib code
-        run: ./copy-spannerlib-source.sh true
+        id: sync-spannerlib
+        run: |
+          ./copy-spannerlib-source.sh true
+          commit=$(awk -F= '{gsub(/\r/, "")} /^SPANNER_LIB_COMMIT=/{print $2; exit}' spanner-lib-version.sh)
+          if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::SPANNER_LIB_COMMIT in spanner-lib-version.sh must be a 40-character commit SHA (got: '$commit')."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
         working-directory: spanner-ado-net/spanner-ado-net
         shell: bash
 
@@ -34,6 +50,6 @@ jobs:
           commit-message: "chore: sync SpannerLib code"
           branch: automated-spanner-lib-code-update
           title: "chore: sync SpannerLib code"
-          body: "Update the ADO.NET driver with the latest SpannerLib code."
+          body: "Update the ADO.NET driver with SpannerLib code from googleapis/go-sql-spanner@${{ steps.sync-spannerlib.outputs.commit }}."
           base: main
           committer: ${{ github.actor }} <${{ github.actor_id }}+${{ github.actor }}@users.noreply.github.com>
