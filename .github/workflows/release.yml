@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       package:
-        description: 'NuGet package to build and release'
+        description: 'NuGet package to build and release (run from a matching package tag)'
         required: true
         type: choice
         options:
@@ -26,9 +26,10 @@ jobs:
     name: Build and pack EF Core provider
     if: >-
       github.repository == 'googleapis/dotnet-spanner-entity-framework' &&
-      (startsWith(github.ref, 'refs/tags/Google.Cloud.EntityFrameworkCore.Spanner-') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      inputs.package == 'Google.Cloud.EntityFrameworkCore.Spanner'))
+      startsWith(github.ref, 'refs/tags/Google.Cloud.EntityFrameworkCore.Spanner-') &&
+      (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' &&
+          inputs.package == 'Google.Cloud.EntityFrameworkCore.Spanner'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -202,9 +203,10 @@ jobs:
     name: Build and pack ADO.NET DataProvider
     if: >-
       github.repository == 'googleapis/dotnet-spanner-entity-framework' &&
-      (startsWith(github.ref, 'refs/tags/Google.Cloud.Spanner.DataProvider-') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      inputs.package == 'Google.Cloud.Spanner.DataProvider'))
+      startsWith(github.ref, 'refs/tags/Google.Cloud.Spanner.DataProvider-') &&
+      (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' &&
+          inputs.package == 'Google.Cloud.Spanner.DataProvider'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
