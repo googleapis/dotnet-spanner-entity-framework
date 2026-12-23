@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       emulator:
-        image: gcr.io/cloud-spanner-emulator/emulator:1.5.62
+        image: gcr.io/cloud-spanner-emulator/emulator:1.5.63
         ports:
           - 9010:9010
           - 9020:9020
